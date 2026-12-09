@@ -21,15 +21,26 @@ def payload(text):
         raise ValueError(f"line must be {MIN_CHARS}-{MAX_CHARS} characters")
     if not text.strip():
         raise ValueError("line must contain visible characters")
+    if text != text.strip():
+        raise ValueError("line must not have leading or trailing whitespace")
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
         raise ValueError("line must be a single line without control characters")
-    return (text + "\n").encode("utf-8")
+    if any(ch in "\u2028\u2029\ufeff" for ch in text):
+        raise ValueError("line must not contain line separators or a BOM")
+    try:
+        return (text + "\n").encode("utf-8", errors="strict")
+    except UnicodeEncodeError as exc:
+        raise ValueError("line must be encodable as UTF-8") from exc
 
 
 def target_path():
     """Resolve entry.txt under MAKEFUN_OUTPUT_DIR, else /output."""
     configured = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    if configured is not None and not configured.strip():
+        raise ValueError("MAKEFUN_OUTPUT_DIR must not be blank when set")
     folder = Path(configured).expanduser() if configured else Path("/output")
+    if folder.exists() and not folder.is_dir():
+        raise NotADirectoryError(f"output folder is not a directory: {folder}")
     return folder / "entry.txt"
 
 
@@ -40,7 +51,9 @@ def write_atomically(path, data):
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
+            written = handle.write(data)
+            if written != len(data):
+                raise OSError(f"short write: {written} of {len(data)} bytes")
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(tmp, FILE_MODE)
@@ -57,6 +70,8 @@ def write_atomically(path, data):
 
 def check_written(path, data):
     """Read the file back and confirm bytes and permissions match."""
+    if path.is_symlink() or not path.is_file():
+        raise OSError("entry.txt is not a regular file")
     mode = path.stat().st_mode & 0o777
     if mode != FILE_MODE:
         raise OSError(f"entry.txt mode is {mode:04o}, expected {FILE_MODE:04o}")
